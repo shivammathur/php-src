@@ -18,7 +18,9 @@
 
 #include <unicode/umachine.h>
 
+#ifdef __cplusplus
 #include <unicode/strenum.h>
+#endif
 #include <math.h>
 #include <php.h>
 #include "../intl_error.h"
