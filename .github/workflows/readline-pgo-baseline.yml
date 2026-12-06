@@ -1,0 +1,34 @@
+name: Build PHP-8.6 readline baseline
+on:
+  push:
+    branches: [test/windows-readline-26107]
+    paths: [.github/workflows/readline-pgo-baseline.yml]
+
+permissions:
+  contents: read
+jobs:
+  build:
+    name: PHP-8.6 x64 ${{ matrix.ts }} PGO
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        ts: [ts, nts]
+    steps:
+      - name: Use LF for PHP sources
+        shell: pwsh
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          repository: php/php-src
+          ref: eb697f1f8bdf80dbf36d508bd97bac3760f14cb3
+          persist-credentials: false
+      - name: Build and package both release PGO phases
+        uses: php/php-windows-builder/php@33b3ccd6bfdf50bbd7b2e2f4cd3e9028511100d7
+        with:
+          arch: x64
+          ts: ${{ matrix.ts }}
+        env:
+          CFLAGS: /W3 /WX /wd4018 /wd4146 /wd4244 /wd4267 /wd4961
+          PHP_BUILD_PROVIDER: The PHP Group
