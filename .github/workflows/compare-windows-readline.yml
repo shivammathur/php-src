@@ -1,0 +1,84 @@
+name: Compare Windows readline behavior
+on:
+  push:
+    branches: [test/windows-readline-26107]
+    paths:
+      - .github/workflows/compare-windows-readline.yml
+      - .github/readline-review/**
+
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    name: ${{ matrix.version.label }} x64 ${{ matrix.ts }}
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ts: [ts, nts]
+        version:
+          - label: PHP-8.6
+            source: eb697f1f8bdf80dbf36d508bd97bac3760f14cb3
+            run: 47642194198
+          - label: PR-26107
+            source: ab44515c027714f5af3d15ef33cdd4df449c70a7
+            run: 47640009233
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: .github/readline-review
+          persist-credentials: false
+      - name: Check out matching PHP source
+        uses: actions/checkout@v6
+        with:
+          repository: php/php-src
+          ref: ${{ matrix.version.source }}
+          path: source
+          persist-credentials: false
+      - name: Wait for the control packages
+        if: matrix.version.label == 'PHP-8.6'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_RUN: ${{ matrix.version.run }}
+        run: |
+          $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BASE_RUN"
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $deadline = [DateTimeOffset]::UtcNow.AddMinutes(40)
+          $errors = 0
+          while ([DateTimeOffset]::UtcNow -lt $deadline) {
+              $r = Invoke-WebRequest $url -Headers $headers -SkipHttpErrorCheck
+              $wait = 75
+              if ($r.Headers['Retry-After']) { $wait = [Math]::Max($wait,[int]$r.Headers['Retry-After'][0]) }
+              if ($r.Headers['X-RateLimit-Remaining'] -and [int]$r.Headers['X-RateLimit-Remaining'][0] -le 10) {
+                  $until = [long]$r.Headers['X-RateLimit-Reset'][0] - [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 2
+                  $wait = [Math]::Max($wait,$until)
+              }
+              if ($r.StatusCode -eq 200) {
+                  $errors = 0
+                  $run = $r.Content | ConvertFrom-Json
+                  if ($run.status -eq 'completed') {
+                      if ($run.conclusion -ne 'success') { throw "Control build: $($run.conclusion)" }
+                      exit 0
+                  }
+              } elseif (++$errors -ge 3) { throw "Control build lookup returned $($r.StatusCode)" }
+              Start-Sleep -Seconds $wait
+          }
+          throw 'Timed out waiting for control builds'
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.version.run }}
+          name: artifacts-8.6.2-x64-${{ matrix.ts }}
+          path: packages
+      - name: Run interactive and redirected stdin cases
+        shell: pwsh
+        run: ./.github/readline-review/build-probes.ps1 -Flavor '${{ matrix.ts }}' -Revision '${{ matrix.version.label }}'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: readline-${{ matrix.version.label }}-${{ matrix.ts }}
+          path: readline-results.json
+          if-no-files-found: warn
