@@ -15,9 +15,17 @@ def fresh_worker(config_path):
     try:
         # This worker starts with CREATE_NEW_CONSOLE. Pass its actual console
         # output handle to PHP, but attach an anonymous pipe to PHP's stdin.
-        with open("CONOUT$", "r+b", buffering=0) as console:
+        import msvcrt
+        from ctypes import wintypes
+        console = os.open("CONOUT$", os.O_RDWR | os.O_BINARY)
+        try:
+            handle = wintypes.HANDLE(msvcrt.get_osfhandle(console))
+            if not ctypes.windll.kernel32.SetConsoleCursorPosition(handle, 0):
+                raise ctypes.WinError()
             child = subprocess.Popen(cfg["args"], cwd=cfg["cwd"],
                                      stdin=subprocess.PIPE, stdout=console, stderr=console)
+        finally:
+            os.close(console)
         deadline = time.monotonic() + 20
         while not (case / "ready").exists():
             if child.poll() is not None or time.monotonic() > deadline:
@@ -44,11 +52,12 @@ def run_suite(work, revision, flavor, report):
     probe = work / "compiler" / "review_probe.dll"
     output = {"revision": revision, "flavor": flavor, "cases": {}}
     cases = output["cases"]
+    errors = []
     shell_input = """file_put_contents(getenv('READLINE_MARKER'), 'shell');\nexit\n"""
     script_input = """<?php file_put_contents(getenv('READLINE_MARKER'), 'stdin'); exit(42); ?>\nexit\n"""
     direct = """file_put_contents(getenv('READLINE_MARKER'), 'direct'); echo 'DIRECT_OK'; exit(43);"""
 
-    def exercise(name, exe, options, data="", hook="none", fresh=False):
+    def observe(name, exe, options, data="", hook="none", fresh=False):
         case = work / "observations" / name
         case.mkdir(parents=True)
         trace, marker = case / "trace", case / "marker"
@@ -88,28 +97,46 @@ def run_suite(work, revision, flavor, report):
                     result["console_processes"], result["screen_read"]) == ("1", "1", "0,0", "1", "1"), name
         return result
 
+    def exercise(name, *args, **kwargs):
+        try:
+            return observe(name, *args, **kwargs)
+        except Exception:
+            details = traceback.format_exc()
+            errors.append(name)
+            cases.setdefault(name, {})["harness_error"] = details
+            report.write_text(json.dumps(output, indent=2))
+            print(name, details, flush=True)
+            return {"stdout": "", "exit": None, "marker": None}
+
+    def check(passed, label):
+        if not passed:
+            errors.append(label)
+            print("Failed control:", label, flush=True)
+
     for hook in ("none", "early", "late"):
         loaded = exercise(f"release-loaded-{hook}", pgo,
-                          ["-r", """echo PHP_VERSION,'|',PHP_ZTS,'|',(int)extension_loaded('readline'),'|',(int)extension_loaded('review_probe');"""],
+                          ["-r", """echo PHP_VERSION,'|',(int)PHP_ZTS,'|',(int)extension_loaded('readline'),'|',(int)extension_loaded('review_probe');"""],
                           hook=hook)
-        assert loaded["stdout"] == "8.6.2-dev|" + ("1" if flavor == "ts" else "0") + "|1|1", loaded
+        check(loaded["stdout"] == "8.6.2-dev|" + ("1" if flavor == "ts" else "0") + "|1|1", f"loaded-{hook}")
         shell = exercise(f"release-shell-{hook}", pgo, ["-a"], shell_input, hook)
         if hook == "none":
-            assert shell["marker"] == "shell" and shell["exit"] == 0, shell
+            check(shell["marker"] == "shell" and shell["exit"] == 0, "unwrapped release shell")
 
     for label, exe in (("release", pgo), ("headers", headers), ("no-headers", no_headers)):
         redirected = exercise(f"{label}-pipe-output-control", exe, [], script_input)
-        assert redirected["exit"] == 42 and redirected["marker"] == "stdin", redirected
+        check(redirected["exit"] == 42 and redirected["marker"] == "stdin", f"{label} redirected script")
         repl = exercise(f"{label}-explicit-a-control", exe, ["-a"], shell_input)
-        assert repl["exit"] == 0 and repl["marker"] == "shell", repl
+        check(repl["exit"] == 0 and repl["marker"] == "shell", f"{label} explicit shell")
         exercise(f"{label}-fresh-console-stdin", exe, [], script_input, fresh=True)
         exercise(f"{label}-fresh-console-r", exe, ["-r", direct], fresh=True)
 
     for hook in ("none", "late", "retained"):
         run = exercise(f"custom-shutdown-{hook}", no_headers, ["-r", "echo 'OK';"], hook=hook)
-        assert run["exit"] == 0 and run["stdout"] == "OK", run
+        check(run["exit"] == 0 and run["stdout"] == "OK", f"{hook} shutdown control")
     for hook in ("none", "early"):
         exercise(f"dll-host-shell-{hook}", dll, ["-a"], shell_input, hook)
+    if errors:
+        raise RuntimeError("Invalid controls: " + ", ".join(errors))
 
 
 if __name__ == "__main__":
