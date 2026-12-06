@@ -15,7 +15,7 @@ def fresh_worker(config_path):
     try:
         # This worker starts with CREATE_NEW_CONSOLE. Pass its actual console
         # output handle to PHP, but attach an anonymous pipe to PHP's stdin.
-        with open("CONOUT$", "wb", buffering=0) as console:
+        with open("CONOUT$", "r+b", buffering=0) as console:
             child = subprocess.Popen(cfg["args"], cwd=cfg["cwd"],
                                      stdin=subprocess.PIPE, stdout=console, stderr=console)
         deadline = time.monotonic() + 20

@@ -32,9 +32,16 @@ foreach ($inc in @('','\main','\Zend','\TSRM','\ext')) {
     $flags += "/I$src$inc"
     $flags += "/I$sdk\include$inc"
 }
-# PHP's development pack provides the generated configure header. The source and
-# import library both come from the revision under test.
-Copy-Item "$sdk/include/main/config.w32.h" "$src/main/config.w32.h"
+# Restore the generated build headers alongside their matching source headers.
+$includeRoot = "$sdk/include"
+foreach ($header in Get-ChildItem $includeRoot -Recurse -File -Filter '*.h') {
+    $relative = [IO.Path]::GetRelativePath($includeRoot, $header.FullName)
+    $target = Join-Path $src $relative
+    if (!(Test-Path -LiteralPath $target)) {
+        New-Item -ItemType Directory (Split-Path $target) -Force | Out-Null
+        Copy-Item -LiteralPath $header.FullName -Destination $target
+    }
+}
 $flags += "/I$compilerDir"
 $openssl = "$compilerDir/openssl"
 New-Item -ItemType Directory $openssl | Out-Null
