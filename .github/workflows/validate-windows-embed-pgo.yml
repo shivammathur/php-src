@@ -1,0 +1,99 @@
+name: Validate Windows PGO embed
+on:
+  push:
+    branches: [test/windows-embed-pgo-26107]
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: x64 ${{ matrix.ts }} PGO release and lld-link host
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        ts: [ts, nts]
+    env:
+      FLAVOR: ${{ matrix.ts }}
+    steps:
+      - name: Use LF for PHP sources
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v6
+        with:
+          ref: ab44515c027714f5af3d15ef33cdd4df449c70a7
+          persist-credentials: false
+
+      - name: Build and package PHP through both PGO passes
+        uses: php/php-windows-builder/php@33b3ccd6bfdf50bbd7b2e2f4cd3e9028511100d7
+        with:
+          arch: x64
+          ts: ${{ matrix.ts }}
+        env:
+          CFLAGS: /W3 /WX /wd4018 /wd4146 /wd4244 /wd4267 /wd4961
+          PHP_BUILD_PROVIDER: The PHP Group
+
+      - name: Link packaged library with LLVM and execute external host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $pgo = Select-String -Path Makefile -Pattern '^\s*LDFLAGS_CLI\s*=.*?/USEPROFILE'
+          if (!$pgo) { throw 'Final CLI makefile is missing /USEPROFILE' }
+          Write-Host $pgo.Line.Trim()
+          $packagePattern = if ($env:FLAVOR -eq 'ts') {
+            '^php-[0-9].*(?<!-nts)-Win32-vs18-x64\.zip$'
+          } else {
+            '^php-[0-9].*-nts-Win32-vs18-x64\.zip$'
+          }
+          $zip = @(Get-ChildItem artifacts -File | Where-Object Name -Match $packagePattern)
+          if ($zip.Count -ne 1) { throw "Expected one runtime ZIP. Found: $zip" }
+          Write-Host "Package: $($zip[0].Name) SHA256=$((Get-FileHash $zip[0].FullName).Hash)"
+          $package = Join-Path $env:RUNNER_TEMP 'unpacked-runtime'
+          Expand-Archive -LiteralPath $zip[0].FullName -DestinationPath $package
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'MSVC x64 environment unavailable' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
+          $llvm = @("$env:ProgramFiles\LLVM\bin", "$vs\VC\Tools\Llvm\x64\bin", "$vs\VC\Tools\Llvm\bin") |
+            Where-Object { (Test-Path "$_\clang-cl.exe") -and (Test-Path "$_\lld-link.exe") } |
+            Select-Object -First 1
+          if (!$llvm) { throw 'Missing LLVM toolchain' }
+          Set-Location $package
+          @'
+          #include <string.h>
+
+          extern int do_php_cli(int argc, char **argv);
+          extern int php_embed_init(int argc, char **argv);
+          extern void php_embed_shutdown(void);
+
+          int main(int argc, char **argv)
+          {
+              if (argc == 2 && strcmp(argv[1], "--embed-init") == 0) {
+                  if (php_embed_init(argc, argv) != 0) {
+                      return 1;
+                  }
+                  php_embed_shutdown();
+                  return 0;
+              }
+              return do_php_cli(argc, argv);
+          }
+          '@ | Set-Content -Encoding ascii embed-host.c
+          & "$llvm\clang-cl.exe" /nologo /MD /c embed-host.c /Foembed-host.obj
+          if ($LASTEXITCODE) { throw "clang-cl exited $LASTEXITCODE" }
+          $php = if ($env:FLAVOR -eq 'ts') { 'php8ts' } else { 'php8' }
+          & "$llvm\lld-link.exe" --version
+          & "$llvm\lld-link.exe" /nologo /machine:x64 /subsystem:console /stack:67108864 /out:embed-host.exe embed-host.obj .\php8embed.lib ".\dev\$php.lib" kernel32.lib user32.lib advapi32.lib shell32.lib ws2_32.lib
+          if ($LASTEXITCODE) { throw "lld-link exited $LASTEXITCODE" }
+          & .\embed-host.exe --embed-init
+          if ($LASTEXITCODE) { throw "php_embed_init/shutdown exited $LASTEXITCODE" }
+          $code = 'echo (PHP_ZTS ? "TS" : "NTS"), "|", PHP_SAPI, "|", PHP_VERSION; exit(23);'
+          $output = & .\embed-host.exe -n -r $code
+          $status = $LASTEXITCODE
+          $expected = $env:FLAVOR.ToUpperInvariant() + '|cli|8.6.2-dev'
+          Write-Host "do_php_cli output=[$output] exit=$status"
+          if ($status -ne 23 -or ($output -join "`n") -cne $expected) { throw 'Unexpected CLI result' }
+          exit 0
