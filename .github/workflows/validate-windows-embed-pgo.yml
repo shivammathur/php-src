@@ -23,7 +23,8 @@ jobs:
 
       - uses: actions/checkout@v6
         with:
-          ref: ab44515c027714f5af3d15ef33cdd4df449c70a7
+          repository: php/php-src
+          ref: 0a408a93e5f10836f283766465ad85739472b5d4
           persist-credentials: false
 
       - name: Build and package PHP through both PGO passes
@@ -97,3 +98,70 @@ jobs:
           Write-Host "do_php_cli output=[$output] exit=$status"
           if ($status -ne 23 -or ($output -join "`n") -cne $expected) { throw 'Unexpected CLI result' }
           exit 0
+
+      - name: Check out the readline test fixtures
+        uses: actions/checkout@v6
+        with:
+          repository: shivammathur/php-src
+          ref: e9487a74737fd7e4a54a524998c5c301b36a5f6a
+          sparse-checkout: .github/readline-review
+          path: fixtures
+          persist-credentials: false
+      - name: Test the packaged CLI and embedded readline
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse fixtures/.github/readline-review .github/readline-review
+          git worktree add --detach source HEAD
+          if ($LASTEXITCODE) { throw 'Failed to materialize the matching sources' }
+          New-Item -ItemType Junction -Path packages -Target (Resolve-Path artifacts).Path | Out-Null
+          ./.github/readline-review/build-probes.ps1 -Flavor $env:FLAVOR -Revision 'PR-0a408a93'
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: readline-current-${{ matrix.ts }}
+          path: readline-results.json
+          if-no-files-found: warn
+
+  sdk:
+    name: Windows SDK lookup on ${{ matrix.arch }}
+    runs-on: windows-2025-vs2026
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, amd64]
+    steps:
+      - name: Compile and link the PR lookup and the Win32 alternative
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = '${{ matrix.arch }}'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -prerelease -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments "-arch=$arch -host_arch=amd64"
+          Set-Location $env:RUNNER_TEMP
+          @'
+          #include <windows.h>
+          static int image_data;
+          int main(void) {
+              HMODULE h = NULL;
+              if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&image_data, &h)) return 1;
+              return h != GetModuleHandleW(NULL);
+          }
+          '@ | Set-Content control.c -Encoding ascii
+          & cl.exe /nologo /W3 /WX control.c kernel32.lib
+          if ($LASTEXITCODE) { throw 'Control failed to compile or link' }
+          & .\control.exe
+          if ($LASTEXITCODE) { throw 'Control lookup failed' }
+          @'
+          #include <windows.h>
+          static int image_data;
+          int main(void) {
+              HMODULE h = RtlPcToFileHeader(&image_data, &(void *){NULL});
+              return h != GetModuleHandleW(NULL);
+          }
+          '@ | Set-Content current.c -Encoding ascii
+          & cl.exe /nologo /W3 /WX current.c kernel32.lib
+          if ($LASTEXITCODE) { throw 'PR lookup failed to compile or link' }
+          & .\current.exe
+          if ($LASTEXITCODE) { throw 'PR module lookup failed' }
