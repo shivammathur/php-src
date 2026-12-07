@@ -66,6 +66,9 @@ foreach ($variant in @('headers','no-headers')) {
 # A native EXE supplies its own callbacks before invoking the public CLI entry point.
 Invoke-Tool cl.exe ($flags + @('/c', "$fixture/external-shell.c"))
 Invoke-Tool link.exe ($linkFlags + @('/subsystem:console', "/out:$compilerDir/external-shell.exe", 'external-shell.obj', 'php_cli.obj') + $objects)
+Invoke-Tool cl.exe ($flags + @('/c', '/DSHELL_IN_DLL', '/Foexternal-shell-in-dll.obj', "$fixture/external-shell.c"))
+Invoke-Tool link.exe ($linkFlags + @('/dll', "/out:$compilerDir/shell-owner.dll", '/implib:shell-owner.lib', 'external-shell-in-dll.obj', 'php_cli.obj') + $objects)
+Invoke-Tool cl.exe @('/nologo', '/MD', "$fixture/external-shell-loader.c", 'shell-owner.lib', "/Fe$compilerDir/shell-loader.exe")
 $env:PATH = "$pkg;$env:PATH"
 Set-Location $root
-Invoke-Tool python @("$fixture/external-shell.py", "$compilerDir/external-shell.exe", $Revision, $Flavor, "$root/readline-results.json")
+Invoke-Tool python @("$fixture/external-shell.py", "$compilerDir", $Revision, $Flavor, "$root/readline-results.json")
