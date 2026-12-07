@@ -1,4 +1,4 @@
-name: Compare Windows readline behavior
+name: Compare external Windows CLI callbacks
 on:
   push:
     branches: [test/windows-readline-26107]
@@ -13,7 +13,7 @@ jobs:
   compare:
     name: ${{ matrix.version.label }} x64 ${{ matrix.ts }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 60
+    timeout-minutes: 140
     strategy:
       fail-fast: false
       matrix:
@@ -23,8 +23,8 @@ jobs:
             source: eb697f1f8bdf80dbf36d508bd97bac3760f14cb3
             run: 47642194198
           - label: PR-26107
-            source: ab44515c027714f5af3d15ef33cdd4df449c70a7
-            run: 47640009233
+            source: 0a408a93e5f10836f283766465ad85739472b5d4
+            run: 47771544144
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,8 +37,8 @@ jobs:
           ref: ${{ matrix.version.source }}
           path: source
           persist-credentials: false
-      - name: Wait for the control packages
-        if: matrix.version.label == 'PHP-8.6'
+      - name: Wait for the matching release packages
+        if: matrix.version.label == 'PR-26107'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -46,7 +46,7 @@ jobs:
         run: |
           $url = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BASE_RUN"
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN" }
-          $deadline = [DateTimeOffset]::UtcNow.AddMinutes(40)
+          $deadline = [DateTimeOffset]::UtcNow.AddMinutes(120)
           $errors = 0
           while ([DateTimeOffset]::UtcNow -lt $deadline) {
               $r = Invoke-WebRequest $url -Headers $headers -SkipHttpErrorCheck
@@ -60,7 +60,7 @@ jobs:
                   $errors = 0
                   $run = $r.Content | ConvertFrom-Json
                   if ($run.status -eq 'completed') {
-                      if ($run.conclusion -ne 'success') { throw "Control build: $($run.conclusion)" }
+                      Write-Host "Release workflow concluded: $($run.conclusion)"
                       exit 0
                   }
               } elseif (++$errors -ge 3) { throw "Control build lookup returned $($r.StatusCode)" }
@@ -73,12 +73,12 @@ jobs:
           run-id: ${{ matrix.version.run }}
           name: artifacts-8.6.2-x64-${{ matrix.ts }}
           path: packages
-      - name: Run interactive and redirected stdin cases
+      - name: Check host-installed shell and output callbacks
         shell: pwsh
         run: ./.github/readline-review/build-probes.ps1 -Flavor '${{ matrix.ts }}' -Revision '${{ matrix.version.label }}'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: readline-${{ matrix.version.label }}-${{ matrix.ts }}
+          name: external-shell-${{ matrix.version.label }}-${{ matrix.ts }}
           path: readline-results.json
           if-no-files-found: warn

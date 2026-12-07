@@ -63,9 +63,9 @@ foreach ($variant in @('headers','no-headers')) {
     Invoke-Tool cl.exe ($flags + $variantFlags + @('/c', "$src/sapi/cli/php_cli.c"))
     Invoke-Tool link.exe ($linkFlags + @('/subsystem:console', "/out:$dir/php.exe", 'main.obj', 'php_cli.obj') + $objects)
 }
-# The executable has no shell getter. The actual CLI SAPI and getter live in a DLL.
-Invoke-Tool link.exe ($linkFlags + @('/dll', "/out:$compilerDir/cli-owner.dll", '/implib:cli-owner.lib', 'php_cli.obj') + $objects)
-Invoke-Tool link.exe @('/nologo','/subsystem:console',"/out:$compilerDir/dll-host.exe",'dll_host.obj','cli-owner.lib','kernel32.lib')
+# A native EXE supplies its own callbacks before invoking the public CLI entry point.
+Invoke-Tool cl.exe ($flags + @('/c', "$fixture/external-shell.c"))
+Invoke-Tool link.exe ($linkFlags + @('/subsystem:console', "/out:$compilerDir/external-shell.exe", 'external-shell.obj', 'php_cli.obj') + $objects)
 $env:PATH = "$pkg;$env:PATH"
 Set-Location $root
-Invoke-Tool python @("$fixture/cases.py", $work, $Revision, $Flavor, "$root/readline-results.json")
+Invoke-Tool python @("$fixture/external-shell.py", "$compilerDir/external-shell.exe", $Revision, $Flavor, "$root/readline-results.json")
